@@ -16,6 +16,9 @@
 (defvar *command-line-options* nil
   "command-line options as parsed into a plist")
 
+(defvar *command-line-finalizers* nil
+  "Finalizers scheduled for the current parse.")
+
 (defvar *command-line-option-specification* nil
   "the (prepared) specification for how to parse command-line options")
 
@@ -38,7 +41,7 @@
 ;;  for a list, it allows the final list to be empty.
 
 ;; :action for specifying an action to do when the option is found
-;;  an action may be a symbol to set, a function to call, nil to do nothing,
+;;  an action may be a function designator to transform the value, nil to do nothing,
 ;;  or a keyword to push on the option plist.
 ;;  default action is to make a keyword from the first name.
 
@@ -97,19 +100,16 @@
             (and (listp list) list)
           (push symbol (gethash :local-symbols p))
           (push (reverse initial-contents) (gethash :local-values p))
-          (flet ((register-finalizer ()
-              (pushnew (list 'finalize-list name symbol optional actual-action)
-                       (gethash :finalizers p)
-                       :test 'equal)))
+          (let ((finalizer (list 'finalize-list name symbol optional actual-action)))
             (unless optional
-              (register-finalizer))
-            (cons (intern (string-upcase name) :keyword) #'(lambda (value)
-                (when optional
-                  (register-finalizer))
-                (case value
-                  ((nil) (set symbol nil))
-                  ((t)   (error "Option ~A requires a parameter" (option-name name)))
-                  (otherwise (push value (symbol-value symbol)))))))))))
+              (push finalizer (gethash :finalizers p)))
+            (lambda (value)
+              (when optional
+                (pushnew finalizer *command-line-finalizers*))
+              (case value
+                ((nil) (setf (symbol-value symbol) nil))
+                ((t) (error "Option ~A requires a parameter" (option-name name)))
+                (otherwise (push value (symbol-value symbol))))))))))
 
 (defun finalize-list (name symbol optional actual-action)
   (let ((value (symbol-value symbol)))
@@ -118,20 +118,13 @@
     (command-line-action actual-action (reverse value))))
 
 (defun actual-action-from-spec (name &key (action nil actionp))
-  ;; If ACTION is not provided, it's a keyword named NAME.
-  ;; If ACTION is provided, and this action is a function, nil, a keyword
-  ;; or other symbol, then it's ACTION.
-  ;; If ACTION is provided and is a list or the form (FUNCTION FOO)
-  ;; (as e.g. read by #'FOO) then it's the symbol-function of FOO.
-  ;; Otherwise, it's an error.
-  ;; See COMMAND-LINE-ACTION below for how to interpret the results.
-  ;; When ACTION is a function then return a cons of the keyword of
-  ;; name and the action.
+  ;; Functions transform a value before it is added to the option plist.
   (cond
     ((not actionp)
      (intern (string-upcase name) :keyword))
+    ((or (null action) (keywordp action))
+     action)
     ((or (functionp action) (symbolp action))
-     ;; (keywordp action) and (null action) are implicitly included by symbolp
      (cons (intern (string-upcase name) :keyword) action))
     ((and (consp action) (eq 'function (car action))
           (consp (cdr action)) (null (cddr action)))
@@ -145,7 +138,7 @@
     (null nil)
     (keyword  (setf *command-line-options*
 		    (list* action value *command-line-options*)))
-    (symbol   (set action value))
+    (function (funcall action value))
     ;; Function actions are saved as (keyword . function).
     (cons (setf *command-line-options*
                 ;; Add the result of calling action to `*command-line-options*'.
@@ -209,32 +202,32 @@
 
 (defun short-option-p (arg)
   "ARG is a string.  Is it like -X, but not -- ?"
-  (check-type arg simple-string)
+  (check-type arg string)
   (and (<= 2 (length arg))
-       (char= #\- (schar arg 0))
-       (char/= #\- (schar arg 1))))
+       (char= #\- (char arg 0))
+       (char/= #\- (char arg 1))))
 
 (defun negated-short-option-p (arg)
   "ARG is a string.  Is it like +X ?"
-  (check-type arg simple-string)
+  (check-type arg string)
   (and (<= 2 (length arg))
-       (char= #\+ (schar arg 0))))
+       (char= #\+ (char arg 0))))
 
 (defun long-option-p (arg)
   "ARG is a string.  Is it like --XXX ?"
-  (check-type arg simple-string)
+  (check-type arg string)
   (and (<= 3 (length arg))
-       (char= #\- (schar arg 0) (schar arg 1))))
+       (char= #\- (char arg 0) (char arg 1))))
 
 (defun option-end-p (arg)
-  (check-type arg simple-string)
+  (check-type arg string)
   (string= arg "--"))
 
 (defun option-like-p (arg)
-  (check-type arg simple-string)
+  (check-type arg string)
   (and (<= 2 (length arg))
-       (or (char= #\- (schar arg 0))
-           (char= #\+ (schar arg 0)))))
+       (or (char= #\- (char arg 0))
+           (char= #\+ (char arg 0)))))
 
 (defun option-name (option-designator)
   (etypecase option-designator
@@ -275,6 +268,8 @@
           (or (null *command-line-arguments*)
               (option-like-p (car *command-line-arguments*))))
      t)
+    ((null *command-line-arguments*)
+     (error "Option ~A requires a parameter" (option-name option)))
     (t
      (coerce-option-parameter option (pop *command-line-arguments*) type))))
 
@@ -330,7 +325,7 @@
 	(t
          (push arg *command-line-arguments*) ; put the first non-option back before we return.
 	 (return))))
-    (loop :for (function . parameters) :in (gethash :finalizers *command-line-option-specification*)
+    (loop :for (function . parameters) :in *command-line-finalizers*
       :do (apply function parameters))))
 
 (defun process-command-line-options (specification
@@ -346,9 +341,13 @@
 	(prepare-command-line-options-specification specification))
        (*command-line-arguments*
         command-line)
-       (*command-line-options* nil))
+       (*command-line-options* nil)
+       (*command-line-finalizers* (gethash :finalizers *command-line-option-specification*)))
     (do-process-command-line-options)
     (values *command-line-options* *command-line-arguments*)))
+
+(defvar *running-command* nil
+  "Name of the command currently invoked by its generated RUN function.")
 
 (defmacro define-command (name args pre-help post-help &rest body)
   "Defines show-help-for-NAME, run-NAME, and NAME functions.
@@ -408,6 +407,9 @@ FOO
                                list :initial-value '())))
            (plist-drop (item list &key (test #'eql))
              (plist-drop-if (lambda (el) (funcall test item el)) list))
+           (option-variable (spec)
+             (let ((names (first spec)))
+               (intern (string-upcase (if (consp names) (first names) names)))))
            (make-keyword (name)
              (intern (string name) :keyword))
            (take-while (pred seq)
@@ -450,64 +452,61 @@ FOO
            (opts (eval command-line-specification))
            (keys (mapcar
                   (lambda (el)
-                    (let ((name (intern (string-upcase (caar el))))
-                          (default (plist-get :initial-value (cdr el))))
-                      (if default
-                          (list name default)
-                          name)))
+                    (let ((name (option-variable el))
+                          (default (getf (cdr el) :initial-value))
+                          (action (getf (cdr el) :action)))
+                      (cond
+                        ((and action (keywordp action))
+                         (list (list action name) (list 'quote default)))
+                        (default (list name (list 'quote default)))
+                        (t name))))
                   opts))
-           (command-line-run-p (gensym "COMMAND-LINE-RUN-P"))
+           (command-name name)
            (actions (remove nil
                       (mapcar
                        (lambda (el)
-                         (let ((action (plist-get :action (cdr el)))
-                               (name (intern (string-upcase (caar el)))))
-                           (when action
-                             `(locally (declare (special ,command-line-run-p))
-                                (when (and (not ,command-line-run-p) ,name)
-                                  (setf ,name (funcall ,action ,name)))))))
+                         (let ((action (getf (cdr el) :action))
+                               (name (option-variable el)))
+                           (when (and action (not (keywordp action)))
+                             `(when (and (not (eq *running-command* ',command-name)) ,name)
+                                (setf ,name (funcall ,(if (symbolp action) (list 'quote action) action) ,name))))))
                        opts))))
       (flet ((symcat (&rest syms)
                (intern (mapconcat (lambda (el) (string-upcase (string el)))
                                   syms "-"))))
-        `(locally (declare (special ,command-line-run-p))
-           (defvar ,command-line-run-p nil
-             ,(format nil "True if running ~a from the command line."
-                      (symbol-name name)))
+        `(progn
            (defun ,(symcat 'show-help-for name) ()
-             ,(format nil "Print help information for `~a' and exit."
+             ,(format nil "Print help information for `~a'."
                       (symbol-name name))
-             (format t ,(concatenate 'string
+             (format t "~A" ,(concatenate 'string
                           ;; Prepend usage information for command-line help.
                           (format nil "Usage: ~a [OPTION]... ~{~a~^ ~}~a~%~%"
                                   (string-downcase (symbol-name name))
                                   (mapcar #'symbol-name positional-args)
-                                  ;; Add &REST argument to command line usage.
-                                  (let ((rest-args (member '&rest args)))
-                                    (if (and rest-args
-                                             command-line-specification)
-                                        (concatenate
-                                            'string " ["
-                                            (symbol-name (second rest-args))
-                                            "]...")
-                                        "")))
+                                  (if rest-arg
+                                      (format nil " [~A]..." (second rest-arg))
+                                      ""))
                           pre-help))
              (format t "~&~%OPTIONS:~%")
              (show-option-help ,command-line-specification :sort-names t)
-             (format t ,post-help))
+             (format t "~A" ,post-help))
 
            (defun ,(symcat 'run name) ()
              ,(format nil "Run `~a' on `*command-line-arguments*'."
                       (symbol-name name))
              ;; Unless the main function takes rest arguments check for
              ;; exact number of positional arguments.
-             (setf *lisp-interaction* nil)
-             (let ((,command-line-run-p t))
-               (declare (special ,command-line-run-p))
-               (in-package ,(make-keyword package))
+             (let ((*running-command* ',name)
+                   (*lisp-interaction* nil)
+                   (*package* (find-package ,package)))
                (handler-case
                    (handle-command-line
-                    ,command-line-specification ',name
+                    ,command-line-specification
+                    ,(if (and rest-arg (null command-line-specification))
+                         (let ((tail (gensym "TAIL")))
+                           `(lambda (,@positional-args ,tail)
+                              (apply #',name ,@positional-args ,tail)))
+                         `',name)
                     :name ,(symbol-name name) ; Alternately (argv0).
                     :positional-arity ,arity ; Positional arguments.
                     :rest-arity
@@ -539,7 +538,7 @@ FOO
            (defun ,name
                ,(append positional-args
                         (unless command-line-specification rest-arg)
-                        (when keys
+                        (when (or keys (and rest-arg command-line-specification))
                           (cons '&key
                                 ;; NOTE: See above note.  Convert &rest
                                 ;; args to a keyword argument when other
@@ -554,10 +553,7 @@ FOO
                 (show-option-help opts :sort-names t :stream str :docstring t))
              ;; Don't accidentally place the actions before a DECLARE
              ;; form at the top of the function body.
-             ,@(if (and actions
-                        (listp (car body))
-                        (eql 'declare (caar body)))
-                   (append (list (car body))
-                           actions
-                           (cdr body))
-                   body)))))))
+             ,@(let ((declarations (loop while (and (consp (first body))
+                                                     (eq 'declare (caar body)))
+                                        collect (pop body))))
+                 (append declarations actions body))))))))

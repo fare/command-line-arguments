@@ -22,9 +22,9 @@
    (:file "argv" :depends-on ("pkgdcl"))
    (:file "parse" :depends-on ("pkgdcl"))
    (:file "help" :depends-on ("pkgdcl")))
-  :in-order-to ((test-op (test-op command-line-arguments/test))))
+  :in-order-to ((test-op (test-op "command-line-arguments/test"))))
 
 (defsystem "command-line-arguments/test"
-  :depends-on (:command-line-arguments :alexandria :hu.dwim.stefil)
+  :depends-on ("command-line-arguments" "alexandria" "hu.dwim.stefil")
   :components ((:file "test"))
-  :perform (test-op (o c) (call-function "command-line-arguments/test::test-suite")))
+  :perform (test-op (o c) (symbol-call :command-line-arguments/test '#:run-tests)))

@@ -10,8 +10,6 @@ Use it in conjunction with [asdf:program-op](https://common-lisp.net/project/asd
 Usage
 -----
 
-This library is woefully under-documented.
-See the examples below, and read [the source code](parse.lisp) for details.
 Here is what a prototypical use looks like:
 
     (defparameter +command-line-spec+
@@ -42,8 +40,37 @@ Here is what a prototypical use looks like:
         :positional-arity 2
         ;; What to do with the rest of the positional arguments.
         ;; T means pass the list of the rest of the command-line-arguments as one lisp argument.
-        ;; NIL means ignore it. A keyword means pass this rest as a keyword argument.
+        ;; NIL requires an exact positional count. A keyword passes the rest under that key.
         :rest-arity t))
+
+### Parsing options
+
+`(process-command-line-options spec argv)` returns an option plist and the
+remaining positional arguments. Parsing stops at the first positional argument
+or at `--`, which is consumed. Repeated scalar options put the latest value
+first, so `getf` retrieves it. A prepared specification from
+`prepare-command-line-options-specification` can be reused for independent calls.
+
+A character names a short option, a string names a long option, and a list of
+names gives aliases. Boolean switches take an explicit value via `--flag=no`,
+or can be negated with `--no-flag`. A bare `--flag` leaves the following token
+for further parsing. Required string and integer parameters consume the next
+token even if it begins with a dash. Omitting that token is an error. Long
+options also accept `--name=value`. For optional parameters, an option-like
+next token is left for the parser. To supply such a value, use the equals form.
+
+`:list t` collects repeated values in command-line order. A list option
+requires at least one value unless `:optional t` is specified. Negating a
+list option clears its accumulated values. Optional list options that were
+never mentioned are absent from the result unless given an `:initial-value`.
+
+By default, the option plist uses the first spelling, uppercased as a keyword.
+An explicit `:action nil` discards the value. A keyword action selects another
+plist key. A function action (including a named function designator) transforms
+the value stored under the default key. For a list option the function receives
+the collected list.
+
+### Defining commands
 
 The `define-command` macro may be used to simultaneously define the
 following three functions which are useful for defining a function
@@ -61,8 +88,7 @@ following invocation of `define-command` on `FOO` results in:
       #|...implementation...|#)
 
 show-help-for-FOO
-:   Prints help and option information for FOO to STDOUT and then
-    exits with `uiop:quit`.
+:   Prints help and option information for FOO to STDOUT and returns.
 
     The docstring passed to `define-command` becomes the help text
     printed before options.  A second docstring passed as the fourth
@@ -80,7 +106,7 @@ FOO
     behind the `&spec` keyword in the argument list become keyword
     arguments to FOO.  When supplied `:initial-value` properties of
     command lines become defaults of the corresponding keyword
-    arguments.  When supplied `:action` properties of command line
+    arguments.  When supplied function-valued `:action` properties of command line
     arguments have calls to their actions prepended to the body of the
     function.  Actions are only called when the keyword argument has a
     non-nil value.
@@ -115,4 +141,4 @@ For a fancier take on the same general idea, see Didier Verna's CLON:
 
   <http://www.lrde.epita.fr/~didier/software/lisp/clon.php>
 
-CLON has much more features than this library, but is much more complex and slighly less portable.
+CLON has many more features than this library, but is much more complex and slightly less portable.

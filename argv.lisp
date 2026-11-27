@@ -12,7 +12,7 @@
 
 (in-package :command-line-arguments)
 
-(declaim (ftype (function (t t) (values t t)) process-command-line-options))
+(declaim (ftype (function (t &optional t) (values t t)) process-command-line-options))
 
 (defun get-command-line-arguments ()
   uiop:*command-line-arguments*)
@@ -29,9 +29,9 @@
    (lambda (condition stream)
      (with-slots (name arguments rest-arity positional-arity) condition
        (if (< (length arguments) positional-arity)
-           (format stream "~@[~A: ~] Too few arguments. Expected~@[ at least~] ~A, got ~A ~S"
+           (format stream "~@[~A: ~]Too few arguments. Expected~:[~; at least~] ~A, got ~A ~S"
                    name rest-arity positional-arity (length arguments) arguments)
-           (format stream "~@[~A: ~] Too many arguments. Expected only ~A, got ~A ~S"
+           (format stream "~@[~A: ~]Too many arguments. Expected only ~A, got ~A ~S"
                    name positional-arity (length arguments) arguments)))))
   (:documentation
    "Indicates the wrong number of arguments were given on the command line."))
